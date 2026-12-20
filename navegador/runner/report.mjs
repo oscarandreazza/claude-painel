@@ -36,22 +36,41 @@ export async function startVideo(page, outFile) {
   page.on('domcontentloaded', badge)
   const framesDir = `${outFile}.frames`
   fs.mkdirSync(framesDir, { recursive: true })
-  const cdp = await page.context().newCDPSession(page)
   const frames = []
-  cdp.on('Page.screencastFrame', async ({ data, metadata, sessionId }) => {
-    const file = path.join(framesDir, `${String(frames.length).padStart(5, '0')}.jpg`)
-    frames.push({ file, t: metadata.timestamp ?? Date.now() / 1000 })
-    fs.writeFile(file, Buffer.from(data, 'base64'), () => {})
-    await cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
-  })
-  await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: 1600, maxHeight: 1200, everyNthFrame: 1 })
+  // Aba que o roteiro abre (popup de banco/3DS, janela de login) também entra no
+  // vídeo: enquanto ela está aberta, os quadros dela valem; a aba principal volta
+  // quando ela fecha.
+  let popupsOpen = 0
+  const sessions = []
+  const record = async (target, isPopup) => {
+    const cdp = await target.context().newCDPSession(target)
+    cdp.on('Page.screencastFrame', async ({ data, metadata, sessionId }) => {
+      await cdp.send('Page.screencastFrameAck', { sessionId }).catch(() => {})
+      if (!isPopup && popupsOpen > 0) return
+      const file = path.join(framesDir, `${String(frames.length).padStart(5, '0')}.jpg`)
+      frames.push({ file, t: metadata.timestamp ?? Date.now() / 1000 })
+      fs.writeFile(file, Buffer.from(data, 'base64'), () => {})
+    })
+    await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 70, maxWidth: 1600, maxHeight: 1200, everyNthFrame: 1 })
+    sessions.push(cdp)
+    return cdp
+  }
+  await record(page, false)
+  const onPopup = async popup => {
+    popupsOpen++
+    popup.once('close', () => { popupsOpen = Math.max(0, popupsOpen - 1) })
+    await popup.waitForLoadState('domcontentloaded').catch(() => {})
+    await record(popup, true).catch(() => {})
+  }
+  page.context().on('page', onPopup)
   return async () => {
     page.off('domcontentloaded', badge)
+    page.context().off('page', onPopup)
     await page.evaluate(() => document.getElementById('__ag_recbadge')?.remove()).catch(() => {})
-    await cdp.send('Page.stopScreencast').catch(() => {})
-    await cdp.detach().catch(() => {})
+    for (const cdp of sessions) { await cdp.send('Page.stopScreencast').catch(() => {}); await cdp.detach().catch(() => {}) }
     await new Promise(r => setTimeout(r, 200)) // últimos arquivos terminando de gravar
     if (frames.length < 2) { fs.rmSync(framesDir, { recursive: true, force: true }); return null }
+    frames.sort((a, b) => a.t - b.t)
     // A página só manda quadro quando muda: cada quadro dura até o próximo.
     const end = Date.now() / 1000
     const list = frames.map((f, i) => {
@@ -61,9 +80,14 @@ export async function startVideo(page, outFile) {
     list.push(`file '${frames.at(-1).file}'`)
     const listFile = path.join(framesDir, 'lista.txt')
     fs.writeFileSync(listFile, list.join('\n'))
+    // O popup tem outro tamanho: tudo cabe na medida do primeiro quadro, com margem.
+    const size = await new Promise(r => execFile('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', frames[0].file],
+      (err, out) => r(err ? null : String(out).trim().split(',').map(Number))))
+    const [w, h] = size && size.every(n => n > 0) ? size.map(n => n - (n % 2)) : [0, 0]
+    const vf = w ? `scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2:color=0x111111,format=yuv420p` : 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p'
     const ok = await new Promise(r => execFile('ffmpeg', [
       '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', listFile,
-      '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p', '-r', '30',
+      '-vf', vf, '-r', '30',
       '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-movflags', '+faststart', outFile,
     ], err => r(!err)))
     fs.rmSync(framesDir, { recursive: true, force: true })
