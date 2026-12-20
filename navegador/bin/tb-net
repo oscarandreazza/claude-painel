@@ -1,12 +1,22 @@
 #!/bin/sh
-# Rede e erros da página do painel, em JSON compacto, pro card do plugin
-# navegador. Roda ../assets/net.js dentro da própria página pelo agent-browser
-# (sem `terminal-browser action`): não acende o indicador de "agente mexendo"
-# na aba nem gera evento, e só enxerga a aba do painel (o log de rede do
-# agent-browser misturava as abas de outras sessões do mesmo processo).
+# Rede e console da página do painel. Roda ../assets/net.js dentro da própria
+# página pelo agent-browser (sem `terminal-browser action`): não acende o
+# indicador de "agente mexendo" na aba nem gera evento, e só enxerga a aba do
+# painel (o log de rede do agent-browser misturava as abas de outras sessões
+# do mesmo processo).
 #
-# Saída: {"requests":[{"m","u","s","t"}...],"console":[{"type","text"}...]}
-# Uso: tb-net [clear]. Sem jq, a coluna de rede fica vazia.
+# Pro agente (texto curto, só o que importa; detalhes em ../runner/tb-net.mjs):
+#   tb-net --falhas        requisições que falharam (com corpo enviado e
+#                          resposta) e erros do console (com stack)
+#   tb-net --api           as últimas chamadas de API (fetch/XHR), uma por linha
+#   tb-net --console       o console inteiro (todos os níveis)
+#   tb-net --detalhe <id>  um registro inteiro: cabeçalhos, corpos, stack
+#   tb-net --json          tudo em JSON
+#   tb-net --limpar        zera o que a página guardou (antes de reproduzir um bug)
+# Pro plugin (JSON compacto):
+#   tb-net                 {"requests":[{id,m,u,s,t}...],"console":[{id,type,text}...]}
+#   tb-net clear           zera
+# Sem jq, a saída é vazia.
 empty='{"requests":[],"console":[]}'
 command -v jq >/dev/null 2>&1 || { echo "$empty"; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,13 +27,52 @@ AB="$root/agent-browser/bin/agent-browser"
 # TB_KEY: o navegador desta sessão, que o plugin acha pelo tty. Sem ele, o
 # primeiro da aba do terminal (com duas sessões abertas, pode ser o outro).
 key="${TB_KEY:-}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --browser) key="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
 [ -z "$key" ] && key=$(terminal-browser ls --json 2>/dev/null | jq -r '[.browsers[] | select(.inCurrentTab)][0].key // empty')
-[ -z "$key" ] && { echo "$empty"; exit 0; }
 
-clear=false
-[ "${1:-}" = clear ] && clear=true
-js=$(jq -rn --rawfile tpl "$here/../assets/net.js" --arg clear "$clear" '$tpl | gsub("\\$CLEAR"; $clear)')
-out=$("$AB" --session "terminal-browser-$key" eval "$js" 2>/dev/null \
-  | jq -c '{requests: (.requests // []), console: (.console // [])}' 2>/dev/null)
-[ "$clear" = true ] && exit 0
-echo "${out:-$empty}"
+mode=list
+id=0
+view=""
+case "${1:-}" in
+  clear) mode=clear ;;
+  --limpar) mode=clear; view=limpar ;;
+  --detalhe|detail)
+    mode=detail
+    id=$(printf '%s' "${2:-0}" | tr -cd '0-9')
+    [ -z "$id" ] && id=0
+    view=detalhe
+    ;;
+  --falhas) mode=full; view=falhas ;;
+  --api) mode=full; view=api ;;
+  --console) mode=full; view=console ;;
+  --json) mode=full; view=json ;;
+  -h|--help) sed -n '8,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+esac
+
+if [ -z "$key" ]; then
+  [ -n "$view" ] && { echo "✗ tb-net: nenhum navegador do painel aberto (abra com mcp__navegador__open)"; exit 2; }
+  echo "$empty"; exit 0
+fi
+
+js=$(jq -rn --rawfile tpl "$here/../assets/net.js" --arg mode "$mode" --arg id "$id" \
+  '$tpl | gsub("\\$MODE"; $mode) | gsub("\\$ID"; $id)')
+out=$("$AB" --session "terminal-browser-$key" eval "$js" 2>/dev/null)
+
+# printf, não echo: o echo do sh interpreta os \n de dentro do JSON.
+if [ -n "$view" ]; then
+  [ "$mode" = clear ] && { echo "✓ tb-net: rede e console da página zerados"; exit 0; }
+  printf '%s' "$out" | node "$here/../runner/tb-net.mjs" "$view" "$id"
+  exit $?
+fi
+case "$mode" in
+  clear) exit 0 ;;
+  *)
+    res=$(printf '%s' "$out" | jq -c '{requests: (.requests // []), console: (.console // [])}' 2>/dev/null)
+    printf '%s\n' "${res:-$empty}"
+    ;;
+esac

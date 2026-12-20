@@ -10,7 +10,7 @@
     {
       "name": "navegador",
       "source": "./navegador",
-      "description": "Navegador de verdade no painel, com card das ações do agente; code mode (tb-look/tb-run) pra testes e2e com vídeo, rede e console, e envio da evidência como link."
+      "description": "Navegador de verdade no painel, com botões Apontar e DevTools; code mode (tb-look/tb-run) pra testes e2e com vídeo, rede e console, desempenho (Web Vitals/Lighthouse), Chrome logado (--chrome) e tb-net pra o agente ler rede e console."
     },
     {
       "name": "vscode-live",

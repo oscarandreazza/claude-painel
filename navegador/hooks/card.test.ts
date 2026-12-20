@@ -1,18 +1,12 @@
 import { expect, test } from 'claude-code/testing'
-import { cardLines, STATUS_ROWS, TOGGLE_ROOM, type CardProps } from './card.tsx'
+import { actionAt, chipSegs, chipWidth, DEVTOOLS_LABEL, GRAB_LABEL, isChipMessage, type CardProps } from './card.tsx'
 import type { Step } from './activity.ts'
 
 const base = (over: Partial<CardProps> = {}): CardProps => ({
-  cols: 60,
-  background: '#050505',
-  rows: STATUS_ROWS,
-  collapsed: false,
+  test: true,
   now: 10_000,
-  url: 'https://example.com/',
   steps: [],
   finishedAt: null,
-  intent: null,
-  chapters: [],
   requests: [],
   console: [],
   ...over,
@@ -24,39 +18,54 @@ const step = (over: Partial<Step>): Step => ({
 
 const text = (segs: { t: string }[]) => segs.map(s => s.t).join('')
 
-test('parado: card cinza e a primeira linha deixa o canto do botão livre', () => {
-  const { color, lines } = cardLines(base(), 10_000)
-  expect(color).toBe('inactive')
-  const inner = 60 - 4
-  expect([...text(lines[0]!)].length).toBe(inner - TOGGLE_ROOM)
-  expect(text(lines[2]!)).toContain('example.com')
+test('navegação: o chip é só os botões Apontar e DevTools', () => {
+  const props = base({ test: false, requests: [{ m: 'GET', u: 'https://a/', s: 500, t: 'Document' }] })
+  expect(text(chipSegs(props, 0))).toBe(`${GRAB_LABEL} ${DEVTOOLS_LABEL}`)
+  expect(chipWidth(props)).toBe([...`${GRAB_LABEL} ${DEVTOOLS_LABEL}`].length)
 })
 
-test('rodando: o spinner anda com o relógio e o tempo do passo cresce', () => {
-  const props = base({
-    intent: 'Marcar tarefas',
-    chapters: ['Marcar tarefas'],
-    steps: [step({ status: 'done' }), step({ label: 'digitar', status: 'working', startedAt: 9_000, ms: null })],
-  })
-  const a = cardLines(props, 10_000)
-  const b = cardLines(props, 10_120)
-  expect(a.color).not.toBe('inactive')
-  expect(text(a.lines[0]!)).toContain('Marcar tarefas')
-  expect(text(a.lines[0]!)).not.toBe(text(b.lines[0]!))
-  const working = a.lines.map(text).find(line => line.includes('digitar'))
-  expect(working).toContain('fazendo 1.0s')
+test('o clique cai no botão certo; placar e vão não fazem nada', () => {
+  const props = base({ finishedAt: 1, steps: [step({ check: true })] })
+  const segs = chipSegs(props, 0)
+  const line = text(segs)
+  const grabAt = line.indexOf(GRAB_LABEL) + 2
+  const devAt = line.indexOf(DEVTOOLS_LABEL) + 2
+  expect(actionAt(segs, 1)).toBe(null)
+  expect(actionAt(segs, grabAt)).toBe('grab')
+  expect(actionAt(segs, devAt)).toBe('devtools')
+  expect(actionAt(segs, line.indexOf(DEVTOOLS_LABEL) - 1)).toBe(null)
 })
 
-test('fim: relatório com etapas e placar das verificações', () => {
+test('rodando: spinner e passo atual; a largura não muda com o relógio', () => {
+  const props = base({ steps: [step({ status: 'done' }), step({ label: 'digitar', status: 'working', startedAt: 9_000, ms: null })] })
+  const a = text(chipSegs(props, 10_000))
+  const b = text(chipSegs(props, 10_120))
+  expect(a).toContain('2/2')
+  expect(a).toContain(DEVTOOLS_LABEL)
+  expect(a).not.toBe(b)
+  expect([...a].length).toBe(chipWidth(props))
+  expect([...b].length).toBe(chipWidth(props))
+})
+
+test('fim: placar das verificações e alerta de falhas de rede e console', () => {
   const props = base({
-    cols: 140,
     finishedAt: 20_000,
-    chapters: ['Abrir', 'Conferir'],
-    steps: [step({ chapter: 0 }), step({ chapter: 1, check: true, label: 'verificar texto' })],
+    steps: [step({}), step({ check: true, label: 'verificar texto' })],
+    requests: [
+      { m: 'GET', u: 'https://a/', s: 200, t: 'Document' },
+      { m: 'POST', u: 'https://a/api', s: 500, t: 'Fetch' },
+    ],
+    console: [{ type: 'error', text: 'boom' }],
   })
-  const { lines } = cardLines(props, 20_000)
-  const head = text(lines[0]!)
-  expect(head).toContain('Concluído')
-  expect(head).toContain('2 etapas')
-  expect(head).toContain('1/1 verificações')
+  const chip = text(chipSegs(props, 20_000))
+  expect(chip).toContain('✓ 1/1')
+  expect(chip).toContain('⚠ 2')
+  expect(chip.endsWith(DEVTOOLS_LABEL)).toBe(true)
+})
+
+test('o clique dos botões chega ao register como mensagem própria', () => {
+  expect(isChipMessage({ type: 'devtools' })).toBe(true)
+  expect(isChipMessage({ type: 'grab' })).toBe(true)
+  expect(isChipMessage({ type: 'size', cols: 1, rows: 1 })).toBe(false)
+  expect(isChipMessage(null)).toBe(false)
 })

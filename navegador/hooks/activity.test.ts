@@ -74,6 +74,8 @@ test('tb-run vira roteiro (passos pelos eventos), inclusive com heredoc', () => 
   expect(parseBrowserSteps('tb-run fluxo.mjs')).toEqual([{ kind: 'script' }])
   expect(parseBrowserSteps("tb-run - <<'EOF'\nawait step('x', () => page.click('a'))\nEOF")).toEqual([{ kind: 'script' }])
   expect(parseBrowserSteps('tb-run --help')).toEqual([])
+  expect(parseBrowserSteps('tb-perf https://exemplo.com --amostras 3')).toEqual([{ kind: 'script' }])
+  expect(parseBrowserSteps('tb-perf --help')).toEqual([])
   expect(parseBrowserSteps('echo tb-run fluxo.mjs')).toEqual([])
 })
 

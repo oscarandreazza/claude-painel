@@ -143,7 +143,8 @@ export function parseBrowserSteps(command: string): Parsed[] {
   const steps: Parsed[] = []
   for (const segment of segments(withoutHeredocs(command))) {
     const words = tokenize(segment)
-    if (commandAt(words, 'tb-run') >= 0 && !words.includes('--help') && !words.includes('-h')) {
+    // tb-run e tb-perf anunciam os passos pelos eventos (o placar acompanha).
+    if ((commandAt(words, 'tb-run') >= 0 || commandAt(words, 'tb-perf') >= 0) && !words.includes('--help') && !words.includes('-h')) {
       steps.push({ kind: 'script' })
       continue
     }

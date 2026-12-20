@@ -1,9 +1,25 @@
 # navegador
 
-Um navegador de verdade num painel ao lado da conversa do Claude Code, com um
-card embaixo mostrando o que o agente está fazendo na página: cada passo
-(clicar, digitar, rolar), as verificações que passaram ou falharam, o tempo e
-as requisições de rede. No fim, um relatório no card e uma tela final na página.
+Um navegador de verdade num painel ao lado da conversa do Claude Code. A página
+ocupa o painel inteiro; no canto de baixo ficam dois botões, **◎ Apontar**
+(você clica num elemento e ele chega no prompt da conversa) e **⌥ DevTools**
+(o DevTools do navegador, com Network, Console e Elements).
+
+No **modo teste** (`modo: "teste"` na ferramenta `open`, ou sozinho ao rodar um
+`tb-run`), o canto ganha o placar do teste (passo atual, verificações, `⚠` com
+falha de rede ou erro no console), a legenda de cada passo aparece na página e,
+no fim, uma tela final com o relatório. No modo padrão, **navegação**, só a
+página e os botões: abrir um site pra ler não é teste.
+
+## O que há de novo na 0.3.0
+
+| Recurso | Pra quê |
+|---|---|
+| `tb-net --falhas` / `--api` / `--console` / `--detalhe <id>` / `--limpar` | o agente lê rede e console da página (corpo enviado, resposta, stack) sem DevTools nem print; coletor instalado em toda página do painel |
+| `tb-run --chrome [perfil]` | roteiro no seu Google Chrome, com os logins dele, pela Playwright Extension |
+| `tb-perf <url>` | desempenho a sério: N cargas frias (mediana/p75/variação), rede e CPU simuladas (`--celular`, `--rede`, `--cpu`), diagnóstico (elemento e fases do LCP, quem mexe no layout, scripts que travam, bloqueios, compressão, imagens, terceiros), cobertura de JS/CSS, heap, orçamento (`--orcamento`), comparação antes/depois (`--salvar`/`--comparar`) e Lighthouse com a sessão do painel; `--filme` (filmstrip da carga, FCP e LCP marcados) e `--lote` (várias URLs nas mesmas condições: ranking, `index.html` com os filmstrips, `lote.json` pra comparar depois) |
+| `tb-run --desempenho` / `--orcamento` / `--rede` / `--cpu` / `--lighthouse` + `perf()` | o mesmo dentro de um fluxo e2e: Web Vitals por página (com INP das interações) e o porquê do que não estiver bom |
+| botões ◎ Apontar e ⌥ DevTools | apontar um elemento pro agente; abrir o DevTools sem atalho |
 
 Feito sobre o [terminal-browser](https://terminal-browser.sh). É um fork do
 plugin `terminal-browser` 0.0.2 da zenbu-labs (MIT).
@@ -15,8 +31,8 @@ plugin `terminal-browser` 0.0.2 da zenbu-labs (MIT).
   No Warp, no Terminal.app e dentro do tmux o painel não desenha a página.
 - **terminal-browser**: `brew install terminal-browser` (ou
   `curl -fsSL https://terminal-browser.sh/install | bash`). Versão 0.15 ou mais nova.
-- **jq**: `brew install jq`. Sem ele o navegador abre, mas o card só avança
-  no fim de cada comando e não há desenho na página nem coluna de rede.
+- **jq**: `brew install jq`. Sem ele o navegador abre, mas o placar só avança
+  no fim de cada comando, não há desenho na página e o `tb-net` não funciona.
 - **python3** (já vem no macOS com as ferramentas de linha de comando): só pra
   digitação letra por letra; sem ele, o texto entra de uma vez.
 - Claude Code recente, com hooks de função ligados. Se o painel não aparecer,
@@ -53,12 +69,32 @@ instalado: os dois registram `/browser`.
   ● REC na tela enquanto grava), `--evidencia` (os dois), `--enviar` (manda a
   evidência pro Worker das evidências e devolve um link curto `…/e/<uuid>`; config
   em `~/.config/navegador/evidencias.env` com `EVIDENCE_URL` e `EVIDENCE_TOKEN`) e
-  `--sessao`/`--salvar-sessao`. Os passos aparecem no card ao vivo,
-  uma etapa por roteiro. Precisa de node 18+; na primeira vez instala o
-  `playwright-core` em `runner/` (sem baixar navegador).
-- O botão `[−]`/`[+]` no canto do card recolhe o card pra só título e barra.
+  `--sessao`/`--salvar-sessao`, `--desempenho`/`--falhar-em-desempenho`/
+  `--lighthouse` e `--chrome [perfil]`. O placar no canto acompanha ao vivo.
+  Precisa de node 18+; na primeira vez instala o `playwright-core` em
+  `runner/` (sem baixar navegador).
+- **Rede e console pro agente:** `tb-net --falhas` (4xx/5xx, sem resposta,
+  erros e avisos do console, com corpo e stack), `--api`, `--console`,
+  `--detalhe <id>`, `--limpar`, `--json`. Segredo sai mascarado.
+- **Desempenho:** `tb-perf [url]` (ver `tb-perf --help`): mede no navegador do
+  painel, com o progresso no canto; saída curta com veredito, tabela, diagnóstico,
+  orçamento e comparação; `perf.json` completo em `~/.tbab/<navegador>/desempenho/`.
+  `--lighthouse` instala o lighthouse em `~/.tbab/lighthouse` na primeira vez.
+  `--filme` grava uma carga a mais (screencast do CDP + trace pras marcas de
+  FCP/LCP; ffmpeg monta `filmstrip.jpg`). `--lote` roda um `tb-perf` por URL
+  e junta tudo em `index.html` e `lote.json`.
+  Testes das partes puras: `node --test runner/`.
+- **Chrome de verdade:** `tb-run --chrome` precisa da
+  [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)
+  no perfil; a primeira conexão pede aprovação numa aba do Chrome
+  (`PLAYWRIGHT_MCP_EXTENSION_TOKEN` dispensa). `TB_CHROME` aponta outro
+  executável.
+- **Botões do canto:** ◎ Apontar manda Ctrl+G ao navegador (o "Send to agent"
+  do terminal-browser: o elemento clicado vai pro prompt); ⌥ DevTools manda F12.
+- **Margem cinza em volta da página:** `"window.padding": "off"` e
+  `"window.border": "off"` em `~/.config/terminal-browser/settings.json`.
 - **Modo de trabalho:** quando a página do painel é um editor (título
-  terminando em "Visual Studio Code" ou "code-server"), o card some e o
+  terminando em "Visual Studio Code" ou "code-server"), os botões somem e o
   navegador é reaberto sem a barra de endereço (`TERMINAL_BROWSER_NO_CHROME=1`),
   ocupando o painel inteiro. Ao sair do editor para outro site, ele volta com a
   barra. Cada troca reabre o navegador: pisca uma vez e a aba perde o histórico
@@ -72,25 +108,29 @@ Em `/plugin` → navegador → configurar, ou em `~/.claude/settings.json` em
 | opção | padrão | o que faz |
 |---|---|---|
 | `agentTool` | `true` | registra `mcp__navegador__open` e `mcp__navegador__close` pro agente |
-| `background` | `#050505` | cor pintada atrás do navegador e do card; em tema claro, use o fundo do seu terminal |
+| `background` | `#050505` | cor pintada atrás do navegador (e embaixo dele, no painel inteiro); em tema claro, use o fundo do seu terminal |
 
 ## Como funciona (pra quem for mexer)
 
 - `hooks/register.tsx`: o módulo do plugin. Sobe a ponte do terminal-browser
   (`terminal-browser claude-bridge launch`), desenha o painel e manda cada
-  quadro da página por `$.ui.blit`. Lê os comandos Bash do agente pra montar o
-  card, sem alterá-los, e define `TERMINAL_BROWSER_AGENT` (o wrapper
+  quadro da página por `$.ui.blit`. Lê os comandos Bash do agente pra contar os
+  passos e pôr a legenda na página, sem alterá-los, e define `TERMINAL_BROWSER_AGENT` (o wrapper
   `bin/tb-agent-browser`) no ambiente da sessão. Reescrever o comando num hook
   faz o auto mode recusar a chamada, por isso o plugin não faz isso.
-- `hooks/card.tsx`: o card, como módulo de `Client`. Anima o spinner sozinho,
-  sem redesenhar o painel.
+- `hooks/card.tsx`: o chip do canto (placar + ◎ Apontar + ⌥ DevTools), como
+  módulo de `Client` sobreposto à imagem da página. Anima o spinner sozinho e
+  manda o clique dos botões pro `register.tsx` (`surface.post`), que repassa
+  Ctrl+G ou F12 à ponte (`/input`).
 - `hooks/picture.ts`: qual quadro vai no desenho e qual vai por blit. O
   terminal apaga cada quadro (shm) ao ler; mandar o mesmo duas vezes fazia a
   imagem piscar. Os testes em `picture.test.ts` guardam essa regra.
 - `bin/tb-agent-browser`: wrapper do agent-browser. Desenha o cursor e a
   legenda na página (`assets/`) e grava um evento por ação em
   `~/.tbab/<navegador>/events.jsonl`, que o card lê pra avançar.
-- `bin/tb-net`, `bin/tb-page-js`: rede e console pro card; tela final e legenda.
+- `bin/tb-net` + `assets/net.js` + `runner/tb-net.mjs`: o coletor de rede e
+  console (`window.__tbNet2`, instalado pelo plugin a cada página nova) e a
+  saída curta pro agente. `bin/tb-page-js`: tela final e legenda.
 - `bin/tb-run`, `bin/tb-look`, `bin/tb-record` + `runner/`: o code mode.
   `lib.mjs` conecta com `chromium.connectOverCDP` na porta CDP do navegador
   (`terminal-browser ls --json`), acha a aba pelo `targetId`, emula tela e
@@ -98,6 +138,12 @@ Em `/plugin` → navegador → configurar, ou em `~/.claude/settings.json` em
   `events.jsonl` e o card cria passos e etapas conforme eles chegam;
   `report.mjs` faz o relatório e o vídeo (screencast do CDP + ffmpeg);
   `capture.mjs` grava rede e console com o tempo do vídeo e mascara segredo;
+  `perf.mjs` mede Web Vitals e diagnóstico pela Performance API da página e o
+  peso pela rede (CDP), simula rede/CPU, faz cobertura, estatística, orçamento e
+  comparação; `tb-perf.mjs` é o comando; `filmstrip.mjs` grava o filmstrip;
+  `perf-batch.mjs` é o modo lote; `lighthouse.mjs` + `lighthouse-job.mjs`
+  rodam o Lighthouse num Chrome headless com a sessão da aba; `connectChrome`
+  (em `lib.mjs`) liga no Chrome pela Playwright Extension;
   `recorder.js` é o gravador injetado na página pelo `tb-record.mjs`. Prints
   saem por `Page.captureScreenshot`: o `page.screenshot` do Playwright desfaz
   a emulação de tela depois de uma navegação. O texto que o plugin desenha na

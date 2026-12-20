@@ -17,12 +17,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
-  ariaLines, asset, cleanOrigin, clip, connect, emulate, eventsWriter, fillIn, highlighter,
+  ariaLines, asset, cleanOrigin, clip, connect, connectChrome, emulate, eventsWriter, fillIn, highlighter,
   removeEndcard, shortError, shot, sleep,
 } from './lib.mjs'
 import { redactUrl, startCapture } from './capture.mjs'
 import { startVideo, writeReport } from './report.mjs'
 import { uploadEvidence } from './upload.mjs'
+import { NETWORKS, checkBudget, measure, perfBad, perfHints, perfLine, readBudget, shortUrl, throttle } from './perf.mjs'
+import { lighthouse } from './lighthouse.mjs'
 
 const t0 = Date.now()
 
@@ -33,6 +35,7 @@ function parseArgs(argv) {
     browser: process.env.TB_KEY || null, timeout: 10_000, pause: 250, shot: true, script: null,
     fail5xx: false, failJs: false, session: null, saveSession: null, clean: false, repeat: 1,
     report: false, reportDir: null, video: false, title: null, send: false, project: null, mobile: false, size: null,
+    perf: false, failPerf: false, lighthouse: false, chrome: null, network: null, cpu: null, budget: null,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -59,6 +62,20 @@ function parseArgs(argv) {
       if (!m) throw new Error('--tela espera LARGURA ou LARGURAxALTURA, ex.: 1280 ou 1280x800')
       opts.size = [Number(m[1]), m[2] ? Number(m[2]) : null]
     }
+    else if (a === '--desempenho' || a === '--perf') opts.perf = true
+    else if (a === '--falhar-em-desempenho' || a === '--fail-perf') { opts.perf = true; opts.failPerf = true }
+    else if (a === '--lighthouse') opts.lighthouse = true
+    else if (a === '--rede') {
+      opts.network = String(argv[++i] ?? '').toLowerCase()
+      if (!NETWORKS[opts.network]) throw new Error(`--rede: use ${Object.keys(NETWORKS).join(', ')}`)
+    }
+    else if (a === '--cpu') opts.cpu = Math.max(1, parseFloat(argv[++i]) || 1)
+    else if (a === '--orcamento' || a === '--budget') { opts.budget = argv[++i]; opts.perf = true }
+    else if (a === '--chrome') {
+      // Perfil opcional (--chrome "Profile 1"); sem ele, o Default.
+      const next = argv[i + 1]
+      opts.chrome = next && !next.startsWith('-') && !/\.mjs$/.test(next) && next !== '-' && !fs.existsSync(next) ? argv[++i] : 'Default'
+    }
     else if (a === '-h' || a === '--help') opts.help = true
     else if (!opts.script) opts.script = a
   }
@@ -80,6 +97,23 @@ execução:
 reprovação:
   --falhar-em-5xx            resposta 5xx reprova o roteiro
   --falhar-em-erro-js        erro de JavaScript na página reprova o roteiro
+desempenho:
+  --desempenho               Web Vitals (LCP, FCP, CLS, INP, TTFB, TBT) e peso de cada página
+                             aberta pelo goto e da página final, com ✓/⚠/✗ pelos limites do Google
+  --falhar-em-desempenho     --desempenho + reprova se alguma métrica ficar "ruim"
+  --orcamento <arq.json>     --desempenho + reprova se uma página estourar o orçamento
+                             ({"LCP":"2.5s","CLS":0.1,"js":"300kB","peso":"1.5MB","requisicoes":60})
+  --rede 4g|3g|wifi          roda o roteiro com a rede simulada (4g = Lighthouse celular)
+  --cpu N                    roda com a CPU N vezes mais lenta (4 = celular médio)
+  --lighthouse               no fim, Lighthouse da URL final num Chrome headless à parte,
+                             com os cookies e o localStorage da página (mede a página logada);
+                             notas, métricas de laboratório, oportunidades; ~20 s
+  (medir uma URL a sério, com amostras, cobertura e comparação: tb-perf --help)
+Chrome de verdade (sites com login):
+  --chrome [perfil]          roda no seu Google Chrome, com os logins dele, pela Playwright
+                             Extension (instalar uma vez; a 1ª conexão pede aprovação na aba
+                             que abre). Perfil: "Default" (padrão), "Profile 1"… Não aparece
+                             no painel; o roteiro roda numa aba do Chrome, num grupo próprio.
 sessão:
   --sessao <arquivo.json>    carrega cookies e localStorage antes
   --salvar-sessao <arquivo>  salva cookies e localStorage do site atual no fim, se passou
@@ -95,7 +129,7 @@ evidência:
 
 // --- roteiros ---
 
-const NAMES = 'page, context, browser, step, check, see, click, fill, type, press, select, hover, goto, api, log, net, sleep'
+const NAMES = 'page, context, browser, step, check, see, click, fill, type, press, select, hover, goto, api, log, net, sleep, perf'
 
 async function loadScript(arg) {
   if (arg === '-') {
@@ -203,6 +237,16 @@ async function runOne(script, env) {
   const warnings = []
   const net = []
   const jsErrors = []
+  // Desempenho por página: a última medida de cada URL (a do fim inclui as
+  // interações do roteiro, que dão o INP e o CLS de verdade).
+  const perfs = new Map()
+  const recordPerf = async () => {
+    await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => {})
+    await sleep(400) // o LCP fecha um pouco depois do load
+    const m = await measure(page)
+    if (m) perfs.set(shortUrl(m.url), m)
+    return m
+  }
   let failure = null
   const start = Date.now()
   // --limpo: cada roteiro e cada rodada do --repetir começa do zero.
@@ -318,6 +362,7 @@ async function runOne(script, env) {
       const origin = new URL(page.url()).origin
       if (/^https?:/.test(origin) && !env.cleaned.has(origin)) env.cleaned.add(await cleanOrigin(page))
     }
+    if (opts.perf) await recordPerf()
     return res
   }, false)
 
@@ -370,6 +415,9 @@ async function runOne(script, env) {
     type: (t, text, opt) => typeInto(t, text, opt, true),
     select: (t, value, label) => act(t, `selecionar: ${clip(String(value), 28)}`, label ?? `selecionar “${clip(String(value), 36)}”`, false, l => l.selectOption(value)),
     press: (key, label) => runStep(label ?? `tecla ${key}`, () => page.keyboard.press(key), false),
+    // Desempenho da página atual quando o roteiro quiser (com ou sem --desempenho):
+    // devolve { LCP, FCP, CLS, INP, TTFB, TBT, requests, transfer, dom, … }.
+    perf: label => runStep(label ?? 'medir desempenho', recordPerf, false),
     // O que o agente quer de volta na saída (valores lidos, contagens…).
     log: (...parts) => notes.push(parts.map(p => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ')),
   }
@@ -380,6 +428,7 @@ async function runOne(script, env) {
     // Erro fora de um step (código do roteiro): também é falha.
     failure ??= { step: null, index: steps.length, error: shortError(err) }
   }
+  if (opts.perf && !failure) await recordPerf()
   page.off('response', onResponse)
   page.off('requestfailed', onFailed)
   page.off('pageerror', onPageError)
@@ -392,10 +441,27 @@ async function runOne(script, env) {
   if (!failure && opts.failJs && jsErrors.length) {
     failure = { step: null, index: steps.length, error: `${n(jsErrors.length, 'erro', 'erros')} de JavaScript na página (--falhar-em-erro-js): ${clip(jsErrors[0], 160)}`, kind: 'JavaScript' }
   }
+  const slow = [...perfs.values()].flatMap(m => perfBad(m).map(k => `${k} em ${shortUrl(m.url)}`))
+  const overBudget = env.budget
+    ? [...perfs.values()].flatMap(m => checkBudget(m, env.budget).lines.filter(l => l.startsWith('✗')).map(l => `${l.slice(2)} em ${shortUrl(m.url)}`))
+    : []
+  if (!failure && overBudget.length) {
+    failure = { step: null, index: steps.length, error: `orçamento de desempenho estourado: ${overBudget.join(', ')}`, kind: 'desempenho' }
+  }
+  if (!failure && opts.failPerf && slow.length) {
+    failure = { step: null, index: steps.length, error: `desempenho ruim (--falhar-em-desempenho): ${slow.join(', ')}`, kind: 'desempenho' }
+  }
   // Retrato da página na hora da falha (na suíte, o próximo roteiro muda a página).
   if (failure) failure.diag = await snapshotFailure(page, opts, env.reportDir ?? env.dir)
   const captured = stopCapture ? await stopCapture() : { network: [], consoleLog: [] }
-  return { name: script.name, steps, notes, warnings, net, jsErrors, failure, ms: Date.now() - start, firstUrl: redactUrl(page.url()), ...captured }
+  // Desempenho também vai pras anotações: aparece no relatório da evidência.
+  // Linha por página e, quando algo não está bom, o porquê (elemento do LCP,
+  // quem mexe no layout, scripts que travam…), no máximo 6 linhas.
+  const perfNotes = [...perfs.entries()].flatMap(([u, m]) => [
+    `desempenho ${u}: ${perfLine(m)}`,
+    ...perfHints(m).slice(0, 6).map(h => `desempenho   ${h}`),
+  ])
+  return { name: script.name, steps, notes: [...notes, ...perfNotes], warnings, net, jsErrors, failure, ms: Date.now() - start, firstUrl: redactUrl(page.url()), ...captured }
 }
 
 // --- saída ---
@@ -434,14 +500,15 @@ function describe(res, { ariaMax, indent }) {
     if (res.jsErrors.length) lines.push(`${p}erros de JavaScript: ${res.jsErrors.slice(-4).join(' | ')}`)
     if (d.shot) lines.push(`${p}print: ${d.shot}`)
     // Um pedaço da página: o bastante pra corrigir o seletor sem snapshot.
-    const aria = d.aria
+    // Falha de desempenho não é de seletor: sem árvore (o porquê vem nas linhas de desempenho).
+    const aria = res.failure.kind === 'desempenho' ? [] : d.aria
     if (aria.length) {
       lines.push(`${p}página (${Math.min(aria.length, ariaMax)} de ${aria.length} linhas da árvore de acessibilidade; mais com tb-look):`)
       for (const row of aria.slice(0, ariaMax)) lines.push(`${p}  ${clip(row, 140)}`)
     }
   }
   for (const w of res.warnings) lines.push(`${p}aviso: ${w}`)
-  for (const x of res.notes) lines.push(`${p}log: ${clip(x, 300)}`)
+  for (const x of res.notes) lines.push(x.startsWith('desempenho   ') ? `${p}  ${x.slice(13)}` : x.startsWith('desempenho ') ? `${p}${x}` : `${p}log: ${clip(x, 300)}`)
   return lines
 }
 
@@ -471,7 +538,7 @@ async function main() {
   }
 
   const scripts = await loadScript(opts.script)
-  const { browser, page, dir, viewport } = await connect(opts.browser)
+  const { browser, page, dir, viewport, external } = opts.chrome ? await connectChrome(opts.chrome) : await connect(opts.browser)
   page.setDefaultTimeout(opts.timeout)
   page.setDefaultNavigationTimeout(Math.max(opts.timeout, 30_000))
   await removeEndcard(page) // a tela final da rodada anterior tem texto que confundiria o getByText
@@ -489,8 +556,12 @@ async function main() {
   const env = { browser, page, dir, opts, emit, highlight: highlighter(page), caption, reportDir, shotN: 0, cleaned: new Set(), clock0: Date.now() }
 
   const header = []
+  if (external) header.push(`  chrome: ${external}`)
   const { undo: undoEmulation, label: screenLabel, cropped } = await emulate(page, { mobile: opts.mobile, size: opts.size, panel: viewport })
   if (screenLabel) header.push(`  tela: ${screenLabel}`)
+  if (opts.budget) env.budget = readBudget(opts.budget)
+  const { undo: undoThrottle, label: throttleLabel } = await throttle(page, { network: opts.network, cpu: opts.cpu })
+  if (throttleLabel) header.push(`  simulação: ${throttleLabel}`)
   if (cropped) header.push(`  aviso: tela maior que o painel (${viewport.width}x${viewport.height}): a parte de fora sai cortada no painel e no vídeo; pra ver inteira, alargue o painel ou aperte Cmd − nele`)
   else if (viewport && (viewport.width < 1000 || viewport.height < 500)) {
     // Painel estreito ou baixo: layout responsivo pode esconder menu/barra lateral.
@@ -522,9 +593,11 @@ async function main() {
       results.push({ name: script.name, runs })
     }
   } finally {
+    await undoThrottle()
     await undoEmulation()
   }
   const failed = results.filter(r => r.runs.some(x => x.failure))
+  if (opts.lighthouse) header.push(...(await lighthouse(page.url(), { page, mobile: opts.mobile, dir: reportDir ?? path.join(dir, 'desempenho') })).map(l => `  ${l}`))
 
   if (!failed.length && opts.saveSession) header.push(`  ${await saveSession(page, opts.saveSession)}`)
   const video = stopVideo ? await stopVideo() : null
