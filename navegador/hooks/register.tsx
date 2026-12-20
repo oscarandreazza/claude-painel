@@ -7,13 +7,12 @@ import { isWorkspacePage, normalizeUrl } from './urls.ts'
 import { parseBrowserSteps, parseEvents, relabel, type Step } from './activity.ts'
 import {
   activeMs,
+  chipWidth,
   BG,
   chaptersOf,
-  COLLAPSED_ROWS,
   formatMs,
+  isChipMessage,
   reportChapters,
-  STATUS_ROWS,
-  TOGGLE_ROOM,
   type CardProps,
   type ConsoleMsg,
   type Req,
@@ -238,6 +237,13 @@ async function watchBridge($: EngineInterface): Promise<void> {
     const previous = state.last
     state.last = fresh
     if (fresh.inbox > 0) await deliverAgentText($)
+    // Página nova (o endereço muda ao navegar; o título, quando ela termina de
+    // carregar): instala o coletor de rede e console (assets/net.js) já, nos
+    // dois modos, pra o `tb-net --falhas` do agente ter a história desde o
+    // carregamento. Numa página que já tem, não faz nada.
+    if (fresh.alive && fresh.url && (previous?.url !== fresh.url || previous?.title !== fresh.title)) {
+      detach(installCollector($))
+    }
     if (!state.open) continue
     // VS Code no painel sem barra de endereço; página comum com ela.
     const bare = fresh.alive && fresh.url
@@ -415,7 +421,7 @@ async function openBrowser($: EngineInterface, raw: string | null): Promise<{ ok
     // A aba volta a "navegador"; o título da página entra de novo pelo showTitle.
     state.title = null
     state.titleShownAt = 0
-    await $.ui.open({ id: PANE, title: 'navegador', focus: true, rows: WANT_ROWS, columns: WANT_COLUMNS })
+    await $.ui.open({ id: PANE, title: 'navegador', focus: true, rows: WANT_ROWS, columns: WANT_COLUMNS, backgroundColor: background })
     $.ui.invalidate('ui.render')
     return { ok: true, url }
   }
@@ -430,7 +436,7 @@ async function openBrowser($: EngineInterface, raw: string | null): Promise<{ ok
   // A aba volta a "navegador"; o título da página entra de novo pelo showTitle.
   state.title = null
   state.titleShownAt = 0
-  await $.ui.open({ id: PANE, title: 'navegador', focus: true, rows: WANT_ROWS, columns: WANT_COLUMNS })
+  await $.ui.open({ id: PANE, title: 'navegador', focus: true, rows: WANT_ROWS, columns: WANT_COLUMNS, backgroundColor: background })
   $.ui.invalidate('ui.render')
   // O tamanho pode ter chegado durante o await (ui.message); o TS não vê isso.
   const region = state.region as { cols: number; rows: number } | null
@@ -535,12 +541,13 @@ async function showTitle($: EngineInterface, title: string): Promise<void> {
   if (now - state.titleShownAt < TITLE_MIN_MS) return
   state.title = wanted
   state.titleShownAt = now
-  await $.ui.open({ id: PANE, title: wanted, rows: WANT_ROWS, columns: WANT_COLUMNS })
+  await $.ui.open({ id: PANE, title: wanted, rows: WANT_ROWS, columns: WANT_COLUMNS, backgroundColor: background })
 }
 
 async function browserClosed($: EngineInterface): Promise<void> {
   stopNetPolling()
   resetActivity()
+  testMode = false
   state.open = false
   state.pendingUrl = null
   state.region = null
@@ -791,6 +798,12 @@ async function paneOnScreen($: EngineInterface): Promise<boolean> {
   }
 }
 
+async function installCollector($: EngineInterface): Promise<void> {
+  try {
+    await $.process.run([binPath($, 'tb-net')], { timeoutMs: 8_000, env: await scriptEnv($) })
+  } catch {}
+}
+
 async function pollNet($: EngineInterface): Promise<void> {
   const home = await $.env.get('HOME')
   if (!home) return
@@ -836,12 +849,11 @@ function stopNetPolling(): void {
   net.console = []
 }
 
-// Card recolhido: só título e barra (4 linhas com a borda); o navegador
-// ganha o resto. Alterna pelo botão [−]/[+] no canto do título.
-let cardCollapsed = false
-function cardRows(): number {
-  return cardCollapsed ? COLLAPSED_ROWS : STATUS_ROWS
-}
+// Modo do painel. Navegação (padrão): só a página, sem card de passos/rede
+// nem tela final; abrir pra ler um site não é teste. Teste: tudo isso. Liga
+// pelo `modo: "teste"` da ferramenta open ou sozinho quando roda um tb-run;
+// volta pra navegação a cada open sem modo e ao fechar o painel.
+let testMode = false
 
 // VS Code (ou outro editor) no painel: é lugar de trabalho, não teste.
 const workspaceMode = () => isWorkspacePage(state.pendingUrl ?? state.last?.url ?? null, state.last?.title ?? '')
@@ -853,18 +865,12 @@ const clipLabel = (text: string) => ([...text].length > 80 ? `${[...text].slice(
 // Fundo do painel e do card: opção `background` do plugin (ver plugin.json).
 let background = BG
 
-function cardProps(cols: number, now: number): CardProps {
+function cardProps(now: number): CardProps {
   return {
-    cols,
-    background,
-    rows: cardRows(),
-    collapsed: cardCollapsed,
+    test: testMode,
     now,
-    url: state.last?.url ?? null,
     steps: activity.steps.map(step => ({ ...step, label: clipLabel(step.label) })),
     finishedAt: activity.finishedAt,
-    intent: activity.intent === null ? null : clipLabel(activity.intent),
-    chapters: activity.chapters.map(clipLabel),
     requests: net.requests.map(r => ({ ...r, u: r.u.slice(0, 300) })),
     console: net.console.map(c => ({ type: c.type, text: c.text.slice(0, 300) })),
   }
@@ -900,7 +906,17 @@ export const register: Register = (on, options) => {
       await $.tool.register({
         name: 'open',
         description: 'Open terminal-browser directly inside claude code. Control the open page with the terminal-browser action CLI.',
-        inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The page to open, as a full url or a host name' } } },
+        inputSchema: {
+          type: 'object',
+          properties: {
+            url: { type: 'string', description: 'The page to open, as a full url or a host name' },
+            modo: {
+              type: 'string',
+              enum: ['navegacao', 'teste'],
+              description: 'navegacao (default): just browse/read a page, no step card or final report. teste: testing a flow (e2e, regression, form): shows the step/network card and the final report on the page. tb-run switches to teste by itself.',
+            },
+          },
+        },
       }).catch(err => $.ui.log(`terminal-browser: open tool not registered: ${err}`))
       await $.tool.register({ name: 'close', description: 'Close the terminal-browser pane.' }).catch(err => $.ui.log(`terminal-browser: close tool not registered: ${err}`))
     }
@@ -918,7 +934,10 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: new RegExp(`^${OPEN_TOOL}$`) }, async ($, e) => {
-    const url = (e as { url?: unknown }).url
+    const { url, modo } = e as { url?: unknown; modo?: unknown }
+    const wasTest = testMode
+    testMode = modo === 'teste'
+    if (wasTest !== testMode) $.ui.invalidate('ui.render')
     const opened = await openBrowser($, typeof url === 'string' ? url : null)
     if (!opened.ok) return { deny: `could not open the browser: ${opened.error}` }
     // A chave do navegador desta sessão: com outra sessão também de navegador
@@ -940,10 +959,16 @@ export const register: Register = (on, options) => {
     // recusar a chamada e alterava até texto que só cita o comando (um script
     // que edita este arquivo, por exemplo).
     if (parsed.length === 0 || workspaceMode()) return next(e)
-    const planned = parsed.flatMap(p => (p.kind === 'step' ? [{ label: p.label, check: p.check }] : []))
-    const finishes = parsed.some(p => p.kind === 'done')
     // tb-run: os passos chegam pelos eventos; o capítulo abre vazio.
     const scripted = parsed.some(p => p.kind === 'script')
+    // tb-run é sempre teste. Fora dele, em modo navegação, nada de card.
+    if (scripted && !testMode) {
+      testMode = true
+      $.ui.invalidate('ui.render')
+    }
+    if (!testMode) return next(e)
+    const planned = parsed.flatMap(p => (p.kind === 'step' ? [{ label: p.label, check: p.check }] : []))
+    const finishes = parsed.some(p => p.kind === 'done')
     const tracked = planned.length > 0 || scripted
     const intent = typeof e.description === 'string' && e.description.trim() ? e.description.trim() : null
     const path = tracked ? await eventsPath($) : null
@@ -980,12 +1005,16 @@ export const register: Register = (on, options) => {
       const { Box } = await $.ui.resolve(e)
       return <Box />
     }
-    const { Box, Button, Client, Image } = await $.ui.resolve(e)
+    const { Box, Client, Image } = await $.ui.resolve(e)
     const bodyRows = e.props.scroll.bodyRows > 0 ? e.props.scroll.bodyRows : Math.max(8, (e.viewport?.rows ?? 30) - 8)
-    // Sem o estado da página ainda (abrindo, ou logo depois de um reload), não
-    // dá pra saber se é workspace: o card espera, pra não piscar no VS Code.
-    const showCard = state.last !== null && !workspaceMode()
-    const rows = Math.max(1, bodyRows - (showCard ? cardRows() : 0))
+    // Botão DevTools (com o placar no modo teste) por cima do canto de baixo à
+    // direita da página, nos dois modos, sem linha própria. A rede só é lida no
+    // modo teste, que é quando o chip a resume. Sem o estado da página ainda
+    // (abrindo, ou logo depois de um reload), não dá pra saber se é workspace:
+    // o chip espera, pra não piscar no VS Code.
+    const showBar = state.last !== null && !workspaceMode()
+    const showCard = showBar && testMode
+    const rows = Math.max(1, bodyRows)
     const cols = Math.max(1, e.props.bodyColumns > 0 ? e.props.bodyColumns : (e.viewport?.columns ?? 80))
     const now = await $.clock.now()
     if (showCard) startNetPolling($)
@@ -1000,7 +1029,8 @@ export const register: Register = (on, options) => {
     const grid = latest ? imageGrid(latest, cols, rows) : null
     const frame = pictureToDraw(state)
     state.mounted = grid
-    const toggleLabel = cardCollapsed ? '[+]' : '[−]'
+    const chipProps = showBar ? cardProps(now) : null
+    const chip = chipProps ? { props: chipProps, width: Math.min(cols, chipWidth(chipProps)) } : null
     return (
       <Box flexDirection="column" width={cols} height={bodyRows} backgroundColor={background}>
         <Box flexDirection="column" width={cols} height={rows}>
@@ -1010,30 +1040,27 @@ export const register: Register = (on, options) => {
           <Box position="absolute" top={0} left={0} width={cols} height={rows}>
             <Client key={viewKey()} module="./surface.tsx" width={cols} height={rows} />
           </Box>
+          {chip && (
+            <Box position="absolute" top={Math.max(0, rows - 1)} left={Math.max(0, cols - chip.width - 1)} width={chip.width} height={1}>
+              <Client key="card" module="./card.tsx" width={chip.width} height={1} props={chip.props} />
+            </Box>
+          )}
         </Box>
-        {showCard && (<Box flexDirection="column" width={cols} height={cardRows()}>
-          <Client key="card" module="./card.tsx" width={cols} height={cardRows()} props={cardProps(cols, now)} />
-          {/* Botão de recolher por cima do canto do título (o card deixa o espaço). */}
-          <Box position="absolute" top={1} left={Math.max(0, cols - 2 - (TOGGLE_ROOM - 1))} width={TOGGLE_ROOM - 1} height={1}>
-            <Button
-              key="toggle"
-              label={toggleLabel}
-              plain
-              dimColor
-              onPress={() => {
-                cardCollapsed = !cardCollapsed
-                $.ui.invalidate('ui.render')
-              }}
-            />
-          </Box>
-        </Box>)}
       </Box>
     )
   })
 
   on('ui.message', async ($, e, next) => {
     if (e.requestId !== PANE || state.port === null) return next(e)
-    if (isSizeMessage(e.data)) {
+    if (isChipMessage(e.data)) {
+      // Os mesmos atalhos que a pessoa apertaria no painel: devtools.toggle
+      // (F12) abre e fecha o DevTools encaixado na aba; grab.toggle (Ctrl+G)
+      // liga o "Send to agent", que entrega o elemento escolhido pelo /inbox.
+      const key = e.data.type === 'devtools'
+        ? { key: 'f12', mods: { shift: false, alt: false, ctrl: false, super: false } }
+        : { key: 'g', mods: { shift: false, alt: false, ctrl: true, super: false } }
+      await post($, '/input', { events: [{ type: 'key', ...key }] })
+    } else if (isSizeMessage(e.data)) {
       state.region = { cols: e.data.cols, rows: e.data.rows }
       if (state.pendingUrl) {
         const url = state.pendingUrl

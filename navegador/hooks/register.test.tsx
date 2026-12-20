@@ -163,3 +163,101 @@ test('o comando Bash do agente chega ao shell como foi escrito', async ($, on) =
   await $.tool.call({ tool: 'Bash', command, description: 'Clicar no botão' } as never)
   expect(w.calls.bash).toEqual([command])
 })
+
+type Drawn = { findAll: (q: { type: string }) => Promise<{ props: Record<string, unknown> }[]> }
+
+// A barra de baixo (card.tsx), com o botão DevTools: existe nos dois modos.
+async function bar(ui: Drawn) {
+  const clients = await ui.findAll({ type: 'Client' })
+  return clients.find(c => String(c.props.module).endsWith('card.tsx')) ?? null
+}
+
+// O resumo do teste (passos, verificações, rede) está na barra?
+async function cardShown(ui: Drawn) {
+  const found = await bar(ui)
+  return (found?.props.props as { test?: boolean } | undefined)?.test === true
+}
+
+// Abre o painel com a página carregada e devolve o desenho.
+async function openPage($: Parameters<Parameters<typeof test>[1]>[0], w: ReturnType<typeof world>, extra: Record<string, unknown> = {}) {
+  await $.tool.call({ tool: 'mcp__navegador__open', url: URL_PAGE, ...extra } as never)
+  const ui = await $.ui.mount(PANE())
+  await ui.post({ type: 'size', cols: 80, rows: 20 }, { in: 'view1' })
+  w.bump({ frame: frame(1) })
+  await w.clock.advance(1000)
+  return ui
+}
+
+test('modo navegação (padrão): só a página, sem card nem tela final', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w)
+  await $.tool.call({ tool: 'Bash', command: 'terminal-browser action -- click @e1 && terminal-browser action done', description: 'Ler a página' } as never)
+  await ui.redraw()
+  expect(await cardShown(ui)).toBe(false)
+  // O comando passa normal, sem virar passo do card.
+  expect(w.calls.bash.length).toBe(1)
+  await ui.unmount()
+})
+
+test('modo teste: o card aparece', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w, { modo: 'teste' })
+  await ui.redraw()
+  expect(await cardShown(ui)).toBe(true)
+  await ui.unmount()
+})
+
+test('tb-run liga o modo teste sozinho', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w)
+  await ui.redraw()
+  expect(await cardShown(ui)).toBe(false)
+  await $.tool.call({ tool: 'Bash', command: 'tb-run roteiro.mjs', description: 'Testar o login' } as never)
+  await ui.redraw()
+  expect(await cardShown(ui)).toBe(true)
+  await ui.unmount()
+})
+
+test('abrir de novo sem modo volta pra navegação', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w, { modo: 'teste' })
+  await $.tool.call({ tool: 'mcp__navegador__open', url: URL_PAGE } as never)
+  await ui.redraw()
+  expect(await cardShown(ui)).toBe(false)
+  await ui.unmount()
+})
+
+test('navegação também tem a barra com o botão DevTools', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w)
+  await ui.redraw()
+  expect(await bar(ui)).not.toBe(null)
+  await ui.unmount()
+})
+
+test('o botão DevTools manda o atalho F12 pro navegador do painel', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w)
+  await ui.post({ type: 'devtools' }, { in: 'card' })
+  const input = w.calls.posts.filter(p => p.path === '/input')
+  expect(input.length).toBe(1)
+  expect(input[0]!.body.events).toEqual([{ type: 'key', key: 'f12', mods: { shift: false, alt: false, ctrl: false, super: false } }])
+  await ui.unmount()
+})
+
+test('o botão Apontar liga o "Send to agent" (Ctrl+G) do navegador do painel', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const ui = await openPage($, w)
+  await ui.post({ type: 'grab' }, { in: 'card' })
+  const input = w.calls.posts.filter(p => p.path === '/input')
+  expect(input.length).toBe(1)
+  expect(input[0]!.body.events).toEqual([{ type: 'key', key: 'g', mods: { shift: false, alt: false, ctrl: true, super: false } }])
+  await ui.unmount()
+})
