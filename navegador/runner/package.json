@@ -4,6 +4,6 @@
   "type": "module",
   "description": "tb-run: roda um roteiro Playwright no navegador do painel (code mode do plugin navegador).",
   "dependencies": {
-    "playwright-core": "1.56.1"
+    "playwright-core": "1.66.1"
   }
 }
