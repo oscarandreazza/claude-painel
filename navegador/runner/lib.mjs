@@ -113,6 +113,43 @@ export async function connect(wantedKey) {
   return { key: tb.key, browser, page, dir, viewport: tb.viewport ?? null }
 }
 
+// --- Chrome de verdade (tb-run --chrome) ---
+//
+// Pelo Playwright Extension (Chrome Web Store, id mmlmfjhmonkocbjadbfplnigmagldckm),
+// instalado no perfil: o Playwright abre a página de conexão da extensão no
+// Chrome, a pessoa aprova uma vez (ou o token em PLAYWRIGHT_MCP_EXTENSION_TOKEN
+// dispensa), e o roteiro ganha uma aba num grupo próprio, com os cookies e
+// logins do perfil. O executável vai na URL porque, sem ele, o Playwright lê a
+// pasta do perfil pra conferir a extensão, e o sandbox do agente não deixa.
+
+export const CHROME_EXTENSION_URL = 'https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm'
+const CHROME_EXE = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+
+export async function connectChrome(profile = 'Default') {
+  const exe = process.env.TB_CHROME ?? CHROME_EXE
+  if (!fs.existsSync(exe)) throw new Error(`não achei o Google Chrome em ${exe} (TB_CHROME=<caminho do executável> pra outro lugar)`)
+  const url = `extension://chrome/${encodeURIComponent(profile)}?executablePath=${encodeURIComponent(exe)}`
+  const token = process.env.PLAYWRIGHT_MCP_EXTENSION_TOKEN
+  let browser
+  try {
+    browser = await chromium.connectOverCDP(url, {
+      timeout: 120_000,
+      headers: token ? { 'x-playwright-extension-token': token } : undefined,
+    })
+  } catch (err) {
+    const msg = shortError(err)
+    if (/Timeout|timed out/i.test(msg)) {
+      throw new Error(`o Chrome não respondeu em 2 min. Aprove a conexão na aba "Playwright Extension" que abriu no Chrome; se ela não abriu, instale a extensão no perfil ${profile}: ${CHROME_EXTENSION_URL}`)
+    }
+    throw new Error(`não conectei no Chrome (${msg}). A extensão precisa estar no perfil ${profile}: ${CHROME_EXTENSION_URL}`)
+  }
+  const context = browser.contexts()[0]
+  const page = context.pages()[0] ?? await context.newPage()
+  const dir = path.join(os.homedir(), '.tbab', 'chrome')
+  fs.mkdirSync(dir, { recursive: true })
+  return { key: 'chrome', browser, page, dir, viewport: null, external: `Google Chrome, perfil ${profile} (seus logins; fora do painel)` }
+}
+
 // --- card ---
 
 export function eventsWriter(dir) {
@@ -221,7 +258,7 @@ const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleW
 // CDP) desalinha o clique, e a densidade de pixel não muda o desenho; o único
 // zoom que resolve é o do navegador (Cmd − no painel), que o CDP não alcança.
 export async function emulate(page, { mobile = false, size = null, panel = null } = {}) {
-  if (!mobile && !size) return { undo: async () => {}, label: null, cropped: false }
+  if (!mobile && !size) return { undo: async () => {}, label: null, cropped: false, screen: null }
   const cdp = await page.context().newCDPSession(page)
   let [width, height] = size ?? [390, 844]
   if (!height) height = panel?.height ?? 800
@@ -241,7 +278,10 @@ export async function emulate(page, { mobile = false, size = null, panel = null 
     }
     await cdp.detach().catch(() => {})
   }
-  return { undo, label, cropped }
+  // Reduz a imagem (não o layout) pra a tela simulada caber no painel: o
+  // screencast só grava o que está visível. scale 1 volta ao normal.
+  const fit = scale => cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: mobile ? 3 : 1, mobile, ...(scale && scale < 1 ? { scale } : {}) }).catch(() => {})
+  return { undo, label, cropped, screen: [width, height], fit }
 }
 
 // --- estado limpo ---
